@@ -7,7 +7,7 @@ import { classifyError, type ErrorKind } from '../engine/insights';
 import type { Grade } from '../engine/srs';
 import { FLAG_REASONS } from '../engine/audit';
 import { getState, setKV } from '../store/state';
-import { AnswerInput, Button, Reo } from './components';
+import { AnswerInput, Button, Reo, isTouch, keepFocus } from './components';
 
 export interface Outcome { grade: Grade; verdict: Verdict | 'self' | 'override' | 'skipped'; answer?: string; error?: ErrorKind }
 
@@ -47,12 +47,23 @@ export function ExerciseView({ ex, onDone, allowEasy = true }: { ex: Exercise; o
       out = { ...out, answer: answer.trim(), error: classifyError(result.verdict, answer, !!result.note?.includes('word order'), !!knownWordNote(answer, ex)) };
     onDone(hinted && (out.grade === 'good' || out.grade === 'easy') ? { ...out, grade: 'hard' } : out);
   };
-  const submit = (e: FormEvent) => { e.preventDefault(); if (result) finish(); else if (answer.trim()) check(answer); };
+  const submit = (e: FormEvent) => {
+    e.preventDefault();
+    if (result) finish();
+    else if (answer.trim()) {
+      check(answer);
+      // on a phone, drop the keyboard so the feedback and Continue are in view; the next question raises it again
+      if (isTouch()) (document.activeElement as HTMLElement | null)?.blur();
+    }
+  };
 
-  // Enter continues after tile and self-check exercises too (no text field holds focus there).
+  // Enter continues whenever no text field holds focus (tiles, self-check, or a typed answer after the phone keyboard was dropped).
   useEffect(() => {
-    if (!result || ex.mode === 'type') return;
-    const h = (e: KeyboardEvent) => { if (e.key === 'Enter') { e.preventDefault(); finish(); } };
+    if (!result) return;
+    const h = (e: KeyboardEvent) => {
+      if (e.key !== 'Enter' || e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement) return;
+      e.preventDefault(); finish();
+    };
     window.addEventListener('keydown', h);
     return () => window.removeEventListener('keydown', h);
   });
@@ -113,7 +124,7 @@ export function ExerciseView({ ex, onDone, allowEasy = true }: { ex: Exercise; o
       {!result ? (
         <div className="mt-4 flex gap-2">
           <Button variant="secondary" onClick={() => check('')}>Don’t know</Button>
-          {canHint && !hinted && <Button variant="secondary" onClick={() => setHinted(true)}>Hint</Button>}
+          {canHint && !hinted && <Button variant="secondary" {...keepFocus} onClick={() => setHinted(true)}>Hint</Button>}
           <Button type="submit" className="flex-1" disabled={!answer.trim()}>Check</Button>
         </div>
       ) : (

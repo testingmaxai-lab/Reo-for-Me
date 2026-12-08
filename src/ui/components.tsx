@@ -1,4 +1,4 @@
-import { useRef, type ButtonHTMLAttributes, type ReactNode } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState, type ButtonHTMLAttributes, type ReactNode } from 'react';
 import { STATUS_HELP, STATUS_LABEL, type Lang, type Status } from '../content/types';
 import type { Buckets } from '../engine/progress';
 import type { Strength } from '../engine/srs';
@@ -68,20 +68,76 @@ export function BucketBar({ label, b }: { label: string; b: Buckets }) {
   );
 }
 
-/** Text field with a macron key row for Māori answers. The buttons keep the keyboard open. */
+const MACRONS = ['ā', 'ē', 'ī', 'ō', 'ū'];
+/** True on phones and tablets, where an on-screen keyboard appears. */
+export const isTouch = () => typeof window !== 'undefined' && window.matchMedia?.('(pointer: coarse)').matches;
+/** Props for a button that must not take focus away from a text field, so the phone keyboard stays up when it is tapped. */
+export const keepFocus = {
+  onPointerDown: (e: { preventDefault: () => void }) => e.preventDefault(),
+  onMouseDown: (e: { preventDefault: () => void }) => e.preventDefault(),
+};
+
+/**
+ * Text field with a macron key row for Māori answers.
+ * On a phone, while the field has focus, the row docks directly above the keyboard, within thumb reach.
+ * Tapping a key never moves focus, so the keyboard stays up.
+ */
 export function AnswerInput({ value, onChange, lang, long, readOnly, placeholder, label = 'Your answer', autoFocus = true }: { value: string; onChange: (v: string) => void; lang: Lang; long?: boolean; readOnly?: boolean; placeholder?: string; label?: string; autoFocus?: boolean }) {
   const ref = useRef<HTMLInputElement & HTMLTextAreaElement>(null);
+  const bar = useRef<HTMLDivElement>(null);
+  const caret = useRef<number | null>(null);
+  const [focused, setFocused] = useState(false);
+  const [pressed, setPressed] = useState('');
+  const [top, setTop] = useState<number | null>(null);
+  const showBar = lang === 'mi' && !readOnly;
+  const docked = showBar && focused && isTouch();
+
   const insert = (ch: string) => {
     const el = ref.current;
     if (!el || readOnly) return;
-    const s = el.selectionStart ?? value.length, e = el.selectionEnd ?? value.length;
-    onChange(value.slice(0, s) + ch + value.slice(e));
-    requestAnimationFrame(() => { el.focus(); el.setSelectionRange(s + 1, s + 1); });
+    if (document.activeElement !== el) el.focus({ preventScroll: true });
+    const v = el.value, s = el.selectionStart ?? v.length, e = el.selectionEnd ?? v.length;
+    caret.current = s + ch.length;
+    onChange(v.slice(0, s) + ch + v.slice(e));
+    setPressed(ch);
+    setTimeout(() => setPressed((p) => (p === ch ? '' : p)), 150);
   };
+  // put the caret after the inserted letter once the new value is rendered
+  useLayoutEffect(() => {
+    if (caret.current == null || !ref.current) return;
+    ref.current.setSelectionRange(caret.current, caret.current);
+    caret.current = null;
+  }, [value]);
+
+  // Cancel touches on the key row natively (React's touch listeners are passive), so iOS does not blur the field.
+  useEffect(() => {
+    const el = bar.current;
+    if (!el) return;
+    const stop = (e: TouchEvent) => { if (e.cancelable) e.preventDefault(); };
+    el.addEventListener('touchstart', stop, { passive: false });
+    el.addEventListener('touchend', stop, { passive: false });
+    return () => { el.removeEventListener('touchstart', stop); el.removeEventListener('touchend', stop); };
+  }, [showBar]);
+
+  // While docked, follow the bottom edge of the visible area, i.e. the top of the keyboard.
+  useEffect(() => {
+    if (!docked) { setTop(null); return; }
+    const vv = window.visualViewport;
+    const update = () => setTop((vv ? vv.offsetTop + vv.height : window.innerHeight) - (bar.current?.offsetHeight ?? 0));
+    update();
+    vv?.addEventListener('resize', update);
+    vv?.addEventListener('scroll', update);
+    window.addEventListener('resize', update);
+    return () => { vv?.removeEventListener('resize', update); vv?.removeEventListener('scroll', update); window.removeEventListener('resize', update); };
+  }, [docked]);
+
   const common = {
     ref, value, readOnly, lang, placeholder, autoFocus, 'aria-label': label,
     autoCapitalize: 'none', autoCorrect: 'off', autoComplete: 'off', spellCheck: false, enterKeyHint: 'go' as const,
     onChange: (e: { target: { value: string } }) => onChange(e.target.value),
+    onFocus: () => setFocused(true),
+    onBlur: () => setFocused(false),
+    style: { scrollMarginBottom: docked ? 96 : undefined },
     className: 'w-full rounded-xl border border-line bg-surface px-4 py-3 text-lg outline-none focus:border-accent',
   };
   return (
@@ -89,13 +145,25 @@ export function AnswerInput({ value, onChange, lang, long, readOnly, placeholder
       {long
         ? <textarea {...common} rows={4} onKeyDown={(e) => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); e.currentTarget.form?.requestSubmit(); } }} />
         : <input {...common} type="text" />}
-      {lang === 'mi' && !readOnly && (
-        <div className="mt-2 flex gap-2" role="group" aria-label="Macron vowels">
-          {['ā', 'ē', 'ī', 'ō', 'ū'].map((ch) => (
-            <button key={ch} type="button" tabIndex={-1} aria-label={`Insert ${ch}`} onPointerDown={(e) => { e.preventDefault(); insert(ch); }}
-              className="h-11 flex-1 rounded-lg border border-line bg-surface text-lg font-medium active:bg-accent-soft">{ch}</button>
-          ))}
-        </div>
+      {showBar && (
+        <>
+          {/* keeps the space so nothing below jumps while the row is docked */}
+          {docked && <div aria-hidden className="mt-2 h-12" />}
+          <div ref={bar} role="group" aria-label="Macron vowels"
+            className={docked
+              ? 'fixed inset-x-0 top-0 z-50 border-t border-line bg-surface px-2 py-1.5 shadow-[0_-2px_8px_rgba(0,0,0,0.08)]'
+              : 'mt-2'}
+            style={docked ? { transform: `translateY(${top ?? 0}px)`, visibility: top == null ? 'hidden' : undefined, paddingLeft: 'max(8px, env(safe-area-inset-left))', paddingRight: 'max(8px, env(safe-area-inset-right))' } : undefined}>
+            <div className="mx-auto flex max-w-xl gap-1.5">
+              {MACRONS.map((ch) => (
+                <button key={ch} type="button" tabIndex={-1} aria-label={`Insert ${ch}`} {...keepFocus}
+                  onPointerDown={(e) => { e.preventDefault(); insert(ch); }}
+                  onClick={(e) => { if (e.detail === 0) insert(ch); /* keyboard or assistive tech activation */ }}
+                  className={`h-12 flex-1 touch-manipulation select-none rounded-lg border border-line text-xl font-medium ${pressed === ch ? 'bg-accent-soft' : 'bg-surface'}`}>{ch}</button>
+              ))}
+            </div>
+          </div>
+        </>
       )}
     </div>
   );
